@@ -29,7 +29,7 @@ CPP_METHODS = {
 CPP_CALLS = {
     "if", "for", "while", "switch", "return", "sizeof", "min", "max", "sqrtf", "expf", "fabsf", "fmaf",
     "dim3", "make_float4", "TORCH_CHECK", "__syncthreads", "__align__", "alignas",
-    "cudaStreamCreate", "cudaStreamDestroy",
+    "cudaStreamCreate", "cudaStreamCreateWithFlags", "cudaStreamDestroy",
 }
 CPP_BANNED_WORDS = {"system", "popen", "fopen", "dlopen", "dlsym", "extern", "asm", "__asm__", "using"}
 

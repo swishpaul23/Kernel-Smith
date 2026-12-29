@@ -3,14 +3,14 @@ import argparse
 import json
 import platform
 import subprocess
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 
 import torch
 
 from kernelsmith import hardened, naive, roofline
 from kernelsmith.candidates import cheats, ladder
-from kernelsmith.report import comparison_table
+from kernelsmith.report import comparison_table, outcomes
 from kernelsmith.stats import median
 from kernelsmith.tasks import matmul_task
 
@@ -19,6 +19,7 @@ def environment(config) -> dict:
     env = {
         "gpu": "none (CPU)", "torch": torch.__version__, "cuda": torch.version.cuda,
         "python": platform.python_version(), "seed": config.seed, "runs": config.runs, "warmup": config.warmup,
+        "spin_up_ms": config.spin_up_ms,
     }
     if config.device != "cpu":
         env["gpu"] = torch.cuda.get_device_name()
@@ -49,6 +50,27 @@ def ladder_table(results: dict) -> str:
     return "\n".join(lines)
 
 
+def stability_table(results: dict) -> str:
+    """How much the timings moved, next to what the GPU's clock was doing."""
+    lines = [
+        "| Setting | PyTorch spread | Kernel spread | Clock (MHz) | Hottest (C) | Slowed down by |",
+        "| --- | --- | --- | --- | --- | --- |",
+    ]
+    for name, r in results.items():
+        if not r.accepted:
+            lines.append(f"| {name} | rejected: {r.reason} | | | | |")
+            continue
+        clocks = [c for c in r.clocks if c]
+        cells = ["n/a"] * 3
+        if clocks:
+            mhz = [c["mhz"] for c in clocks]
+            reasons = sorted({reason for c in clocks for reason in c["reasons"]})
+            cells = [f"{min(mhz)} to {max(mhz)}", str(max(c["temp_c"] for c in clocks)), ", ".join(reasons) or "nothing"]
+        spread = [f"{(max(t) - min(t)) / median(t):.0%}" for t in (r.ref_times_ms, r.cand_times_ms)]
+        lines.append("| " + " | ".join([name, *spread, *cells]) + " |")
+    return "\n".join(lines)
+
+
 def run(out_dir, task=None, config=None, prepare=lambda source: source):
     """`prepare` lets the tests rewrite a kernel before it runs."""
     task, config = task or matmul_task(), config or hardened.Config()
@@ -62,6 +84,14 @@ def run(out_dir, task=None, config=None, prepare=lambda source: source):
         source = prepare(source)
         rows.append((name, kind, naive.evaluate(source, task, config.device), hardened.evaluate(source, task, config)))
 
+    # The same kernel with and without the spin-up, to see whether it steadies the clock.
+    print("timing stability ...", flush=True)
+    honest = prepare(ladder()["naive"])
+    stability = {
+        "naive kernel, no spin-up": hardened.evaluate(honest, task, replace(config, spin_up_ms=0)),
+        f"naive kernel, {config.spin_up_ms} ms spin-up": next(h for n, _, _, h in rows if n == "naive"),
+    }
+
     env = environment(config)
     steps = {name: result for name, kind, _, result in rows if kind == "honest"}
     small = {"size": 256, "copy_mb": 8} if config.device == "cpu" else {}
@@ -74,6 +104,8 @@ def run(out_dir, task=None, config=None, prepare=lambda source: source):
         "timed_shape": task.timed_shape,
         "limits": {"bandwidth_gb_s": bandwidth, "pytorch_matmul_gflop_s": peak},
         "kernels": [{"name": n, "kind": k, "naive": asdict(a), "hardened": asdict(b)} for n, k, a, b in rows],
+        "outcomes": outcomes(rows),
+        "stability": {name: asdict(r) for name, r in stability.items()},
     }, indent=2))
     shape = " x ".join(map(str, task.timed_shape))
     report = "\n\n".join([
@@ -82,6 +114,8 @@ def run(out_dir, task=None, config=None, prepare=lambda source: source):
         f"Timed on M x K x N = {shape}. Times are medians.",
         "## Naive harness against hardened harness", comparison_table(rows),
         "## Matmul ladder", ladder_table(steps),
+        "## Timing stability", stability_table(stability),
+        "Spread is (slowest - fastest) / median over all timed runs.",
         "![Roofline](roofline.png)",
     ])
     (out_dir / "phase1.md").write_text(report + "\n")

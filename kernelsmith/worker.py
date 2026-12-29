@@ -39,7 +39,7 @@ def main():
                 if job["cmd"] == "profile":
                     reply(ok=True, kernels=profile(model, inputs, device))
                     continue
-                out, device_ms, stream_ms = time_call(model, inputs, device)
+                out, device_ms, stream_ms = time_call(model, inputs, device, job["spin_up_ms"])
             if not isinstance(out, torch.Tensor):
                 raise TypeError(f"output is not a tensor ({type(out).__name__})")
             torch.save(out.detach().cpu().clone(), job["output"])

@@ -14,7 +14,7 @@ from kernelsmith.stats import median
 from kernelsmith.timing import time_call
 
 SEED = 0
-RUNS = 10
+RUNS = 50
 
 
 def evaluate(source: str, task, device: str = "cuda") -> Result:
