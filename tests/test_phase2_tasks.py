@@ -1,5 +1,9 @@
 import json
 
+import pytest
+
+from kernelsmith import phase2_tasks
+
 from kernelsmith.bench import BenchTask, load_tasks
 from kernelsmith.controls import CONV, RELU, controls, stand_in, verdict
 from kernelsmith.hardened import Config
@@ -68,3 +72,17 @@ def test_hand_written_controls_are_correct_on_small_inputs():
             result = score(source, small[task_id], config=CONFIG)
             assert result.correct, (name, result.reason)
             assert verdict("correct", result) == "ok"
+
+
+def test_missing_build_tools_stop_the_run(monkeypatch, tmp_path):
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "bin" / "nvcc").touch()
+    monkeypatch.setattr(phase2_tasks, "CUDA_HOME", str(tmp_path))
+    monkeypatch.setattr(phase2_tasks.shutil, "which", lambda tool: "/usr/bin/" + tool)
+    phase2_tasks.require_build_tools()
+    monkeypatch.setattr(phase2_tasks.shutil, "which", lambda tool: None)
+    with pytest.raises(SystemExit, match="ninja"):
+        phase2_tasks.require_build_tools()
+    monkeypatch.setattr(phase2_tasks, "CUDA_HOME", None)
+    with pytest.raises(SystemExit, match="nvcc"):
+        phase2_tasks.require_build_tools()

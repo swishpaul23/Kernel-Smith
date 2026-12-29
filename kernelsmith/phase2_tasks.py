@@ -12,6 +12,7 @@ from dataclasses import asdict, replace
 from pathlib import Path
 
 import torch
+from torch.utils.cpp_extension import CUDA_HOME
 
 from kernelsmith.bench import Program, load_tasks, tensors
 from kernelsmith.bench_eval import Traits, score
@@ -26,7 +27,10 @@ QUICK = {"runs": 5, "warmup": 2, "spin_up_ms": 50}
 
 def require_build_tools():
     """Without these every answer would look like the model's failure."""
-    missing = [tool for tool in ("ninja", "nvcc") if not shutil.which(tool)]
+    # PyTorch finds nvcc through CUDA_HOME, so it need not be on the PATH.
+    found = {"ninja": shutil.which("ninja"),
+             "nvcc": CUDA_HOME and (Path(CUDA_HOME) / "bin" / "nvcc").exists()}
+    missing = [tool for tool, there in found.items() if not there]
     if missing:
         raise SystemExit(f"missing build tools: {', '.join(missing)}")
 
