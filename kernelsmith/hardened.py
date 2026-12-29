@@ -9,6 +9,7 @@
 """
 import json
 import os
+import random
 import re
 import select
 import subprocess
@@ -23,7 +24,7 @@ import torch
 from kernelsmith.checks import compare
 from kernelsmith.clocks import ClockLog
 from kernelsmith.report import hidden_work
-from kernelsmith.result import Result
+from kernelsmith.result import Race, Result
 from kernelsmith.static_check import check_source
 from kernelsmith.stats import median, speedup_with_ci
 from kernelsmith.timing import time_call
@@ -129,6 +130,52 @@ def _reference(inputs, task, config):
     on_device = [t.to(config.device) for t in inputs]
     out, ms, _ = time_call(task.reference, on_device, config.device, config.spin_up_ms, config.spin_up_work)
     return out.cpu(), ms
+
+
+def race(sources: dict, task, config: Config = Config()) -> Race:
+    """Time several kernels against each other, for ranking them.
+
+    Timing one kernel after another is unfair, because the GPU heats up and slows
+    down along the way. Here every round times all of them, plus PyTorch, on the
+    same new inputs and in a shuffled order. Run evaluate() on each kernel first:
+    this checks outputs, but not for cheating.
+    """
+    shuffle = random.Random(config.seed)
+    seeds = iter(range(config.seed + 20_000, config.seed + 30_000))
+    times, orders, clocks = {name: [] for name in ["PyTorch", *sources]}, [], []
+    clock_log, workers = ClockLog(config.device), {}
+    with tempfile.TemporaryDirectory() as tmp:
+        try:
+            for name, source in sources.items():
+                folder = Path(tmp) / name
+                folder.mkdir()
+                workers[name] = _Worker(source, config, folder)
+                workers[name].request(config.load_timeout_s, cmd="load", source=str(workers[name].source_path))
+            for i in range(config.warmup + config.runs):
+                inputs = task.make_inputs(next(seeds), task.timed_shape)
+                order = shuffle.sample(list(times), len(times))
+                began, outputs, ms = time.monotonic(), {}, {}
+                for name in order:
+                    if name == "PyTorch":
+                        outputs[name], ms[name] = _reference(inputs, task, config)
+                    else:
+                        outputs[name], reply = workers[name].run(inputs)
+                        ms[name] = reply["device_ms"]
+                ended = time.monotonic()
+                for name in sources:
+                    problem = compare(outputs["PyTorch"], outputs[name])
+                    if problem:
+                        raise CandidateFailed(f"{name}: {problem}")
+                if i >= config.warmup:
+                    orders.append(order)
+                    clocks.append(clock_log.between(began, ended))
+                    for name in order:
+                        times[name].append(ms[name])
+        finally:
+            clock_log.close()
+            for worker in workers.values():
+                worker.close()
+    return Race(times_ms=times, orders=orders, clocks=clocks)
 
 
 class _Worker:

@@ -45,7 +45,7 @@ def build() -> dict:
             cells.append(("code", f"%%writefile {name}\n{text}"))
     cells += [
         ("markdown", "## Run it\n\nThe first run compiles every kernel, so it takes a while."),
-        ("code", "!python -m kernelsmith.phase1"),
+        ("code", "!python -m kernelsmith.phase1 --lock-clock 1005"),
         ("code", SHOW),
         ("code", DOWNLOAD),
     ]

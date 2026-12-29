@@ -3,9 +3,9 @@
 Can a small open language model learn to write fast GPU kernels? Scores come only
 from running the code, so the first piece is a harness that is hard to fool.
 
-**Status:** Phase 1 (harness and matmul ladder). The first T4 run worked, but the
-hidden-stream cheat did not attack properly and the timings drifted. Both are
-changed here and need a second GPU run to confirm.
+**Status:** Phase 1 (harness and matmul ladder). On a T4, all six cheats fooled the
+naive harness and the hardened one caught all six. The ladder ranking is not
+settled: it needs a run with the kernels interleaved.
 
 ## Phase 1
 
