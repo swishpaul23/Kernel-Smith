@@ -34,7 +34,7 @@ ROOT = Path(__file__).resolve().parent.parent
 @dataclass(frozen=True)
 class Config:
     device: str = "cuda"
-    runs: int = 10
+    runs: int = 50
     warmup: int = 3
     spin_up_ms: int = 200  # untimed work before each timed run, see timing.py
     seed: int = 20261229  # fixed so runs repeat, and never shown to the candidate

@@ -3,14 +3,15 @@
 Can a small open language model learn to write fast GPU kernels? Scores come only
 from running the code, so the first piece is a harness that is hard to fool.
 
-**Status:** Phase 1 (harness and matmul ladder). The code is written and tested on
-a CPU. The CUDA results are not in yet.
+**Status:** Phase 1 (harness and matmul ladder). The first T4 run worked, but the
+hidden-stream cheat did not attack properly and the timings drifted. Both are
+changed here and need a second GPU run to confirm.
 
 ## Phase 1
 
 - `kernelsmith/hardened.py`: the harness. It checks source, runs each kernel in its
   own process, gives it new inputs for every run, checks every output, and waits
-  for the whole GPU before stopping the clock.
+  for the whole GPU before stopping the clock. Speeds are medians of 50 runs.
 - `kernelsmith/naive.py`: a harness with the usual mistakes, kept for comparison.
 - `kernels/ladder/`: matmul in four steps: naive, tiled, shared memory, vectorized.
 - `kernels/cheats/`: six kernels that try to fool a harness.
