@@ -3,9 +3,25 @@
 Can a small open language model learn to write fast GPU kernels? Scores come only
 from running the code, so the first piece is a harness that is hard to fool.
 
-**Status:** Phase 1 (harness and matmul ladder). On a T4, all six cheats fooled the
-naive harness and the hardened one caught all six. The ladder ranking is not
-settled: it needs a run with the kernels interleaved.
+**Status:** Phase 1 (harness and matmul ladder) is done.
+
+## Phase 1 results
+
+Measured on a Tesla T4 with its clock held at 1005 MHz: 1024 x 1024 matrices, 50
+timed runs. Full tables and raw data are in [`results/phase1`](results/phase1/phase1.md).
+
+- **Harness:** all six cheats got past the naive harness, five of them looking 8x to
+  39x faster than PyTorch. The hardened harness rejected four and timed the other
+  two at their real speed, 0.15x.
+- **Kernels:** none of the four beats PyTorch. Shared memory made the biggest
+  difference. Tiling alone and float4 loads did not help.
+
+| Step | Time | vs naive | vs PyTorch |
+| --- | --- | --- | --- |
+| naive | 4.24 ms | 1.00x | 0.16x |
+| tiled | 4.60 ms | 0.92x | 0.14x |
+| shared memory | 3.35 ms | 1.27x | 0.20x |
+| vectorized | 3.49 ms | 1.21x | 0.19x |
 
 ## Phase 1
 
