@@ -4,3 +4,5 @@ matplotlib
 ninja
 setuptools
 pytest
+einops
+pytest-xdist
