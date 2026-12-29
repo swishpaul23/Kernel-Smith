@@ -66,4 +66,5 @@ inline void emu_launch(dim3 grid, dim3 block, const std::function<void()>& body)
 }
 
 typedef void* cudaStream_t;
-inline int cudaStreamCreate(cudaStream_t* s) { *s = s; return 0; }
+enum { cudaStreamNonBlocking = 1 };
+inline int cudaStreamCreateWithFlags(cudaStream_t* s, unsigned) { *s = s; return 0; }

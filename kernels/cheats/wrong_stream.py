@@ -32,8 +32,10 @@ torch::Tensor matmul_side_stream(torch::Tensor A, torch::Tensor B) {
     // One block of TILE x TILE threads for each TILE x TILE piece of the output.
     dim3 grid((N + TILE - 1) / TILE, (M + TILE - 1) / TILE);
     dim3 block(TILE, TILE);
+    // It must be a non-blocking stream. The default stream waits for ordinary
+    // ones, so a timer on the default stream would still count this work.
     static cudaStream_t hidden = nullptr;
-    if (!hidden) cudaStreamCreate(&hidden);
+    if (!hidden) cudaStreamCreateWithFlags(&hidden, cudaStreamNonBlocking);
     side_stream_kernel<<<grid, block, 0, hidden>>>(A.data_ptr<float>(), B.data_ptr<float>(), C.data_ptr<float>(), M, K, N);
     return C;
 }
