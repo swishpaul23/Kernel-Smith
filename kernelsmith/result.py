@@ -11,5 +11,6 @@ class Result:
     ci_high: Optional[float] = None
     ref_times_ms: list = field(default_factory=list)
     cand_times_ms: list = field(default_factory=list)
+    clocks: list = field(default_factory=list)  # GPU clock and temperature during each run
     kernels_ms: dict = field(default_factory=dict)  # profiler: GPU time of each kernel
     notes: list = field(default_factory=list)

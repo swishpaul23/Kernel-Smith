@@ -19,6 +19,10 @@ def test_full_run_writes_every_output(tmp_path):
     assert all(rows[n]["hardened"]["accepted"] for n in ("naive", "tiled", "shared", "vectorized"))
     assert rows["skips_work"]["naive"]["accepted"] and not rows["skips_work"]["hardened"]["accepted"]
 
+    assert set(saved["outcomes"]) == {"calls_pytorch", "caches_output", "skips_work", "wrong_stream",
+                                      "special_cases_input", "reads_reference"}
+    assert len(saved["stability"]) == 2
+
     report = (tmp_path / "phase1.md").read_text()
-    assert "Naive harness" in report and "wrong_stream" in report and "Hardware" in report
+    assert "Naive harness" in report and "wrong_stream" in report and "Hardware" in report and "Timing stability" in report
     assert (tmp_path / "roofline.png").stat().st_size > 1000

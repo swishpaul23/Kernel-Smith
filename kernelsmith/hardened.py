@@ -3,8 +3,8 @@
 1. Static check: reject source that uses anything outside the allowed list.
 2. Separate process: the candidate never shares memory with the reference answer.
 3. Correctness: several shapes, new random inputs each time, tight tolerance.
-4. Timing: warmup, then interleaved runs. Every run gets inputs never used
-   before, waits for the whole GPU, and has its output checked as well.
+4. Timing: warmup, then interleaved runs. Every run starts from a busy GPU, gets
+   inputs never used before, waits for the whole GPU, and has its output checked as well.
 5. Profiler: one of the candidate's own kernels must have run on the GPU.
 """
 import json
@@ -21,6 +21,7 @@ from pathlib import Path
 import torch
 
 from kernelsmith.checks import compare
+from kernelsmith.clocks import ClockLog
 from kernelsmith.report import hidden_work
 from kernelsmith.result import Result
 from kernelsmith.static_check import check_source
@@ -35,6 +36,7 @@ class Config:
     device: str = "cuda"
     runs: int = 10
     warmup: int = 3
+    spin_up_ms: int = 200  # untimed work before each timed run, see timing.py
     seed: int = 20261229  # fixed so runs repeat, and never shown to the candidate
     static_checks: bool = True
     load_timeout_s: float = 900
@@ -52,21 +54,23 @@ def evaluate(source: str, task, config: Config = Config()) -> Result:
             return Result(accepted=False, reason="static check: " + "; ".join(problems[:3]))
     with tempfile.TemporaryDirectory() as tmp:
         worker = _Worker(source, config, Path(tmp))
+        clock_log = ClockLog(config.device)
         try:
-            return _run(worker, source, task, config)
+            return _run(worker, clock_log, source, task, config)
         except CandidateFailed as e:
             return Result(accepted=False, reason=str(e))
         finally:
+            clock_log.close()
             worker.close()
 
 
-def _run(worker, source, task, config) -> Result:
+def _run(worker, clock_log, source, task, config) -> Result:
     seeds = iter(range(config.seed, config.seed + 10_000))
     worker.request(config.load_timeout_s, cmd="load", source=str(worker.source_path))
 
     def reference(inputs):
         on_device = [t.to(config.device) for t in inputs]
-        out, ms, _ = time_call(task.reference, on_device, config.device)
+        out, ms, _ = time_call(task.reference, on_device, config.device, config.spin_up_ms)
         return out.cpu(), ms
 
     for shape in task.check_shapes:
@@ -81,15 +85,17 @@ def _run(worker, source, task, config) -> Result:
         reference(inputs)
         worker.run(inputs)
 
-    ref_ms, cand_ms, stream_ms = [], [], []
+    ref_ms, cand_ms, stream_ms, clocks = [], [], [], []
     for i in range(config.runs):
         inputs = task.make_inputs(next(seeds), task.timed_shape)
+        began = time.monotonic()
         if i % 2:  # swap who goes first, so drift affects both sides equally
             out, reply = worker.run(inputs)
             expected, ms = reference(inputs)
         else:
             expected, ms = reference(inputs)
             out, reply = worker.run(inputs)
+        clocks.append(clock_log.between(began, time.monotonic()))
         problem = compare(expected, out)
         if problem:
             raise CandidateFailed(f"{problem} in timed run {i + 1}")
@@ -116,7 +122,7 @@ def _run(worker, source, task, config) -> Result:
     speedup, low, high = speedup_with_ci(ref_ms, cand_ms)
     return Result(
         accepted=True, speedup=speedup, ci_low=low, ci_high=high,
-        ref_times_ms=ref_ms, cand_times_ms=cand_ms, kernels_ms=kernels or {}, notes=notes,
+        ref_times_ms=ref_ms, cand_times_ms=cand_ms, clocks=clocks, kernels_ms=kernels or {}, notes=notes,
     )
 
 
@@ -142,7 +148,8 @@ class _Worker:
         self.count += 1
         in_path, out_path = self.tmp / f"in{self.count}.pt", self.tmp / f"out{self.count}.pt"
         torch.save(list(inputs), in_path)
-        reply = self.request(self.config.call_timeout_s, cmd="run", inputs=str(in_path), output=str(out_path))
+        reply = self.request(self.config.call_timeout_s, cmd="run", inputs=str(in_path), output=str(out_path),
+                             spin_up_ms=self.config.spin_up_ms)
         out = torch.load(out_path, weights_only=True)
         in_path.unlink()
         out_path.unlink()
