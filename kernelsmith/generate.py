@@ -18,14 +18,18 @@ from kernelsmith.split import load_split
 
 @dataclass(frozen=True)
 class Settings:
-    """The sampling values are the ones the model's authors suggest without thinking."""
+    """The sampling values its authors suggest without thinking, except the presence penalty.
+
+    They suggest 1.5. On the three control tasks (all training side) with two seeds, that
+    left 4 of 6 answers broken or cut off, and 0 left none. Code has to repeat words.
+    """
     model: str = "Qwen/Qwen3.5-9B"
     revision: str = "c202236235762e1c871ad0ccb60c8ee5ba337b9a"
     thinking: bool = False
     temperature: float = 0.7
     top_p: float = 0.8
     top_k: int = 20
-    presence_penalty: float = 1.5
+    presence_penalty: float = 0.0
     max_tokens: int = 8192
     batch_size: int = 8
 
@@ -92,7 +96,8 @@ def mlx_writer(settings):
         try:
             uids = generator.insert(
                 tokens, [settings.max_tokens] * len(tokens),
-                logits_processors=[[presence_penalty(settings.presence_penalty, len(t))] for t in tokens])
+                logits_processors=[[presence_penalty(settings.presence_penalty, len(t))]
+                                   if settings.presence_penalty else [] for t in tokens])
             written, finish = {u: [] for u in uids}, {}
             while replies := generator.next_generated():
                 for r in replies:
