@@ -7,7 +7,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 NOTEBOOK = ROOT / "notebooks" / "phase1_colab.ipynb"
-LATER = "bench bench_check bench_eval bench_worker controls prompt phase2_tasks phase2 generate split"  # later code, left out
+LATER = "phase2_report bench bench_check bench_eval bench_worker controls prompt phase2_tasks phase2 generate split"  # later code, left out
 FILES = sorted(
     p.relative_to(ROOT).as_posix() for d in ("kernelsmith", "kernels") for p in (ROOT / d).rglob("*.py")
     if p.stem not in LATER.split() and "controls" not in p.parts

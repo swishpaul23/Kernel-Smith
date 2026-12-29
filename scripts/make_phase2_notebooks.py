@@ -37,10 +37,13 @@ from google.colab import files
 files.download("phase2_tasks.zip")"""
 
 
-def payload(patterns) -> bytes:
+LATER = {f"kernelsmith/{name}.py" for name in ("split", "generate", "phase2", "phase2_report")}  # part 1 needs none
+
+
+def payload(patterns, skip=()) -> bytes:
     """A zip of the matching files. Fixed dates keep it identical from build to build."""
     names = sorted({p.relative_to(ROOT).as_posix() for pattern in patterns for p in ROOT.glob(pattern)
-                    if p.is_file() and "__pycache__" not in p.parts})
+                    if p.is_file() and "__pycache__" not in p.parts} - set(skip))
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as z:
         for name in names:
@@ -72,7 +75,7 @@ def notebook(cells) -> dict:
 
 def tasks_notebook() -> dict:
     return notebook([
-        ("markdown", TASKS_INTRO), ("code", GPU), ("code", unpack_cell(payload(CODE))),
+        ("markdown", TASKS_INTRO), ("code", GPU), ("code", unpack_cell(payload(CODE, LATER))),
         ("markdown", "## Run it"),
         ("code", "!python -m kernelsmith.phase2_tasks --lock-clock 1005"),
         ("code", TASKS_SHOW),
