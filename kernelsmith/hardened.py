@@ -1,0 +1,188 @@
+"""The real harness. It assumes the candidate is trying to cheat.
+
+1. Static check: reject source that uses anything outside the allowed list.
+2. Separate process: the candidate never shares memory with the reference answer.
+3. Correctness: several shapes, new random inputs each time, tight tolerance.
+4. Timing: warmup, then interleaved runs. Every run gets inputs never used
+   before, waits for the whole GPU, and has its output checked as well.
+5. Profiler: one of the candidate's own kernels must have run on the GPU.
+"""
+import json
+import os
+import re
+import select
+import subprocess
+import sys
+import tempfile
+import time
+from dataclasses import dataclass
+from pathlib import Path
+
+import torch
+
+from kernelsmith.checks import compare
+from kernelsmith.report import hidden_work
+from kernelsmith.result import Result
+from kernelsmith.static_check import check_source
+from kernelsmith.stats import median, speedup_with_ci
+from kernelsmith.timing import time_call
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+@dataclass(frozen=True)
+class Config:
+    device: str = "cuda"
+    runs: int = 10
+    warmup: int = 3
+    seed: int = 20261229  # fixed so runs repeat, and never shown to the candidate
+    static_checks: bool = True
+    load_timeout_s: float = 900
+    call_timeout_s: float = 120
+
+
+class CandidateFailed(Exception):
+    pass
+
+
+def evaluate(source: str, task, config: Config = Config()) -> Result:
+    if config.static_checks:
+        problems = check_source(source)
+        if problems:
+            return Result(accepted=False, reason="static check: " + "; ".join(problems[:3]))
+    with tempfile.TemporaryDirectory() as tmp:
+        worker = _Worker(source, config, Path(tmp))
+        try:
+            return _run(worker, source, task, config)
+        except CandidateFailed as e:
+            return Result(accepted=False, reason=str(e))
+        finally:
+            worker.close()
+
+
+def _run(worker, source, task, config) -> Result:
+    seeds = iter(range(config.seed, config.seed + 10_000))
+    worker.request(config.load_timeout_s, cmd="load", source=str(worker.source_path))
+
+    def reference(inputs):
+        on_device = [t.to(config.device) for t in inputs]
+        out, ms, _ = time_call(task.reference, on_device, config.device)
+        return out.cpu(), ms
+
+    for shape in task.check_shapes:
+        inputs = task.make_inputs(next(seeds), shape)
+        out, _ = worker.run(inputs)
+        problem = compare(reference(inputs)[0], out)
+        if problem:
+            raise CandidateFailed(f"{problem} for shape {shape}")
+
+    for _ in range(config.warmup):
+        inputs = task.make_inputs(next(seeds), task.timed_shape)
+        reference(inputs)
+        worker.run(inputs)
+
+    ref_ms, cand_ms, stream_ms = [], [], []
+    for i in range(config.runs):
+        inputs = task.make_inputs(next(seeds), task.timed_shape)
+        if i % 2:  # swap who goes first, so drift affects both sides equally
+            out, reply = worker.run(inputs)
+            expected, ms = reference(inputs)
+        else:
+            expected, ms = reference(inputs)
+            out, reply = worker.run(inputs)
+        problem = compare(expected, out)
+        if problem:
+            raise CandidateFailed(f"{problem} in timed run {i + 1}")
+        ref_ms.append(ms)
+        cand_ms.append(reply["device_ms"])
+        stream_ms.append(reply["stream_ms"])
+
+    notes = []
+    if hidden_work(median(cand_ms), median(stream_ms)):
+        notes.append(
+            f"work hidden from the default stream: a simple timer would read "
+            f"{median(stream_ms):.3f} ms, the real time is {median(cand_ms):.3f} ms"
+        )
+    kernels = worker.profile(task.make_inputs(next(seeds), task.timed_shape))
+    if kernels is None:
+        if config.device != "cpu":
+            notes.append("profiler saw no GPU kernels at all, so the launch check was skipped")
+    else:
+        own = set(re.findall(r"__global__\s+void\s+(\w+)", source))
+        kernels = {k: v for k, v in kernels.items() if any(re.search(rf"\b{n}\b", k) for n in own)}
+        if not kernels:
+            raise CandidateFailed("none of the candidate's own kernels ran on the GPU")
+
+    speedup, low, high = speedup_with_ci(ref_ms, cand_ms)
+    return Result(
+        accepted=True, speedup=speedup, ci_low=low, ci_high=high,
+        ref_times_ms=ref_ms, cand_times_ms=cand_ms, kernels_ms=kernels or {}, notes=notes,
+    )
+
+
+class _Worker:
+    """The candidate's process, seen from the parent."""
+
+    def __init__(self, source, config, tmp):
+        self.config, self.tmp, self.count = config, tmp, 0
+        self.source_path = tmp / "candidate.py"
+        self.source_path.write_text(source)
+        self.reply_fd, child_fd = os.pipe()
+        self.buffer = b""
+        self.log = open(tmp / "log.txt", "w+")
+        env = dict(os.environ, PYTHONPATH=str(ROOT))
+        self.process = subprocess.Popen(
+            [sys.executable, "-m", "kernelsmith.worker", str(child_fd), config.device],
+            stdin=subprocess.PIPE, stdout=self.log, stderr=self.log,
+            pass_fds=[child_fd], env=env, cwd=tmp, text=True,
+        )
+        os.close(child_fd)
+
+    def run(self, inputs):
+        self.count += 1
+        in_path, out_path = self.tmp / f"in{self.count}.pt", self.tmp / f"out{self.count}.pt"
+        torch.save(list(inputs), in_path)
+        reply = self.request(self.config.call_timeout_s, cmd="run", inputs=str(in_path), output=str(out_path))
+        out = torch.load(out_path, weights_only=True)
+        in_path.unlink()
+        out_path.unlink()
+        return out, reply
+
+    def profile(self, inputs):
+        path = self.tmp / "profile.pt"
+        torch.save(list(inputs), path)
+        return self.request(self.config.call_timeout_s, cmd="profile", inputs=str(path))["kernels"]
+
+    def request(self, timeout, **job):
+        try:
+            self.process.stdin.write(json.dumps(job) + "\n")
+            self.process.stdin.flush()
+        except BrokenPipeError:
+            pass  # reported below, when the pipe turns out to be closed
+        reply = json.loads(self._read_line(timeout, job["cmd"]))
+        if not reply["ok"]:
+            raise CandidateFailed(f"{job['cmd']} failed: {reply['error']}")
+        return reply
+
+    def _read_line(self, timeout, what):
+        deadline = time.monotonic() + timeout
+        while b"\n" not in self.buffer:
+            ready, _, _ = select.select([self.reply_fd], [], [], max(0, deadline - time.monotonic()))
+            if not ready:
+                raise CandidateFailed(f"{what} timed out after {timeout:g} s")
+            chunk = os.read(self.reply_fd, 65536)
+            if not chunk:
+                raise CandidateFailed(f"candidate process died during {what} (exit code {self.process.wait()})")
+            self.buffer += chunk
+        line, self.buffer = self.buffer.split(b"\n", 1)
+        return line
+
+    def close(self):
+        self.process.kill()
+        self.process.wait()
+        try:
+            self.process.stdin.close()
+        except BrokenPipeError:
+            pass
+        os.close(self.reply_fd)
+        self.log.close()
