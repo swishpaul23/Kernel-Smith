@@ -4,6 +4,7 @@ from typing import Optional
 import torch
 
 TOLERANCE = 1e-4
+PIECE = 2**24
 
 
 def compare(expected: torch.Tensor, actual, tol: float = TOLERANCE) -> Optional[str]:
@@ -19,12 +20,37 @@ def compare(expected: torch.Tensor, actual, tol: float = TOLERANCE) -> Optional[
         return f"wrong shape {tuple(actual.shape)}, expected {tuple(expected.shape)}"
     if actual.dtype != expected.dtype:
         return f"wrong dtype {actual.dtype}, expected {expected.dtype}"
-    actual, expected = actual.cpu().double(), expected.cpu().double()
-    if not torch.isfinite(actual).all():
-        return "output contains NaN or infinity"
-    limit = tol * expected.pow(2).mean().sqrt()
-    error = (actual - expected).abs()
-    bad = int((error > limit).sum())
+    expected, actual = expected.flatten(), actual.flatten()
+    if not expected.is_floating_point():  # indices and masks have no rounding error
+        bad = int((actual.to(expected.device) != expected).sum())
+        return f"wrong output ({bad} of {expected.numel()} values off)" if bad else None
+    # In pieces, because some KernelBench outputs are over 1 GB before converting to double.
+    pieces = list(zip(expected.split(PIECE), actual.split(PIECE)))
+    limit = tol * (sum(float(e.double().pow(2).sum()) for e, _ in pieces) / max(1, expected.numel())) ** 0.5
+    bad, worst = 0, 0.0
+    for e, a in pieces:
+        a = a.to(e.device)
+        if not torch.isfinite(a).all():
+            return "output contains NaN or infinity"
+        error = (a.double() - e.double()).abs()
+        bad += int((error > limit).sum())
+        worst = max(worst, float(error.max())) if len(error) else worst
     if bad:
-        return f"wrong output ({bad} of {error.numel()} values off, worst error {error.max():.3g})"
+        return f"wrong output ({bad} of {expected.numel()} values off, worst error {worst:.3g})"
     return None
+
+
+def compare_all(expected: list, actual: list, tol: float = TOLERANCE) -> Optional[str]:
+    """compare() for models that return several tensors."""
+    if len(expected) != len(actual):
+        return f"wrong number of outputs ({len(actual)}, expected {len(expected)})"
+    return next((problem for e, a in zip(expected, actual) if (problem := compare(e, a, tol))), None)
+
+
+def sample(tensor: torch.Tensor, pick: int, count: int = 2**20) -> torch.Tensor:
+    """`count` values at positions decided by `pick`, or all of them if there are fewer."""
+    flat = tensor.detach().reshape(-1)
+    if flat.numel() > count:
+        gen = torch.Generator().manual_seed(pick)
+        flat = flat[torch.randint(flat.numel(), (count,), generator=gen).to(flat.device)]
+    return flat.cpu().clone()
