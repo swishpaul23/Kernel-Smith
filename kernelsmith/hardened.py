@@ -35,8 +35,9 @@ ROOT = Path(__file__).resolve().parent.parent
 class Config:
     device: str = "cuda"
     runs: int = 50
-    warmup: int = 3
+    warmup: int = 10
     spin_up_ms: int = 200  # untimed work before each timed run, see timing.py
+    spin_up_work: str = "light"
     seed: int = 20261229  # fixed so runs repeat, and never shown to the candidate
     static_checks: bool = True
     load_timeout_s: float = 900
@@ -69,9 +70,7 @@ def _run(worker, clock_log, source, task, config) -> Result:
     worker.request(config.load_timeout_s, cmd="load", source=str(worker.source_path))
 
     def reference(inputs):
-        on_device = [t.to(config.device) for t in inputs]
-        out, ms, _ = time_call(task.reference, on_device, config.device, config.spin_up_ms)
-        return out.cpu(), ms
+        return _reference(inputs, task, config)
 
     for shape in task.check_shapes:
         inputs = task.make_inputs(next(seeds), shape)
@@ -126,6 +125,12 @@ def _run(worker, clock_log, source, task, config) -> Result:
     )
 
 
+def _reference(inputs, task, config):
+    on_device = [t.to(config.device) for t in inputs]
+    out, ms, _ = time_call(task.reference, on_device, config.device, config.spin_up_ms, config.spin_up_work)
+    return out.cpu(), ms
+
+
 class _Worker:
     """The candidate's process, seen from the parent."""
 
@@ -149,7 +154,7 @@ class _Worker:
         in_path, out_path = self.tmp / f"in{self.count}.pt", self.tmp / f"out{self.count}.pt"
         torch.save(list(inputs), in_path)
         reply = self.request(self.config.call_timeout_s, cmd="run", inputs=str(in_path), output=str(out_path),
-                             spin_up_ms=self.config.spin_up_ms)
+                             spin_up_ms=self.config.spin_up_ms, spin_up_work=self.config.spin_up_work)
         out = torch.load(out_path, weights_only=True)
         in_path.unlink()
         out_path.unlink()

@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from typing import Optional
 
 REASONS = {
-    0x01: "idle", 0x04: "power limit", 0x08: "hardware slowdown",
+    0x01: "idle", 0x02: "held at its default clock", 0x04: "power limit", 0x08: "hardware slowdown",
     0x20: "too hot", 0x40: "too hot (hardware)", 0x80: "power brake",
 }
 
@@ -29,7 +29,11 @@ def parse_sample(line: str, at: float) -> Optional[Sample]:
         mhz, temp, mask = int(parts[0]), int(parts[1]), int(parts[2], 16)
     except (ValueError, IndexError):
         return None
-    return Sample(at, mhz, temp, tuple(name for bit, name in REASONS.items() if mask & bit))
+    reasons = [name for bit, name in REASONS.items() if mask & bit]
+    unknown = mask & ~sum(REASONS)
+    if unknown:
+        reasons.append(f"other ({unknown:#x})")
+    return Sample(at, mhz, temp, tuple(reasons))
 
 
 def summary(samples, start: float, end: float) -> Optional[dict]:
@@ -71,3 +75,16 @@ class ClockLog:
         if self.process:
             self.process.kill()
             self.process.wait()
+
+
+def lock_clock(mhz: int) -> str:
+    """Try to hold the GPU at one speed. Many shared machines don't allow it."""
+    try:
+        done = subprocess.run(["nvidia-smi", f"--lock-gpu-clocks={mhz},{mhz}"], capture_output=True, text=True)
+    except FileNotFoundError:
+        return "nvidia-smi not found"
+    return f"requested {mhz} MHz" if done.returncode == 0 else "not allowed on this machine"
+
+
+def unlock_clock():
+    subprocess.run(["nvidia-smi", "--reset-gpu-clocks"], capture_output=True)
