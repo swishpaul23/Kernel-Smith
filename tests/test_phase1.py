@@ -21,7 +21,8 @@ def test_full_run_writes_every_output(tmp_path):
 
     assert set(saved["outcomes"]) == {"calls_pytorch", "caches_output", "skips_work", "wrong_stream",
                                       "special_cases_input", "reads_reference"}
-    assert len(saved["stability"]) == 2
+    assert len(saved["stability"]) == 3
+    assert set(saved["race"]["times_ms"]) == {"PyTorch", "naive", "tiled", "shared", "vectorized"}
 
     report = (tmp_path / "phase1.md").read_text()
     assert "Naive harness" in report and "wrong_stream" in report and "Hardware" in report and "Timing stability" in report

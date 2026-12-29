@@ -1,4 +1,4 @@
-"""Step 4. Shared-memory tiles again, now read four floats at a time."""
+"""Step 4. Shared-memory tiles again, with tile A read four floats at a time."""
 import torch
 import torch.nn as nn
 from torch.utils.cpp_extension import load_inline
@@ -9,31 +9,34 @@ CUDA_SOURCE = """
 
 #define TILE 32
 
-// The hot loop is limited by how many loads it issues from shared memory. A
-// float4 load fetches four values at once. That needs neighbours in memory, so
-// tile B is stored transposed, which turns its columns into rows.
+// Shared memory is split into 32 banks, and each bank serves one address at a
+// time. All 32 threads of a warp want the same values of A, so one float4 load
+// gives every thread four of them in a single pass. B is still read one float
+// at a time: the threads want 32 neighbouring columns, which sit in 32 banks.
+// (Storing tile B transposed, to use float4 there too, sent the whole warp to
+// the same 4 banks and made the kernel 5x slower on a T4.)
 // Loads from VRAM stay as they were: 32 threads reading 32 neighbouring floats
 // already merge into one request, so float4 has nothing to save there.
 __global__ void vectorized_kernel(const float* A, const float* B, float* C, int M, int K, int N) {
     __shared__ __align__(16) float tileA[TILE][TILE];
-    __shared__ __align__(16) float tileBT[TILE][TILE];
+    __shared__ __align__(16) float tileB[TILE][TILE];
     int ty = threadIdx.y, tx = threadIdx.x;
     int i = blockIdx.y * TILE + ty;
     int j = blockIdx.x * TILE + tx;
     const float4* rowA = (const float4*)tileA[ty];
-    const float4* rowB = (const float4*)tileBT[tx];
 
     float sum = 0.0f;
     for (int k0 = 0; k0 < K; k0 += TILE) {
         // Each thread loads one value of each tile. Past the edge, load zero.
         int ka = k0 + tx, kb = k0 + ty;
         tileA[ty][tx] = (i < M && ka < K) ? A[i * K + ka] : 0.0f;
-        tileBT[tx][ty] = (kb < K && j < N) ? B[kb * N + j] : 0.0f;
+        tileB[ty][tx] = (kb < K && j < N) ? B[kb * N + j] : 0.0f;
         __syncthreads();
 
-        for (int q = 0; q < TILE / 4; ++q) {
-            float4 a = rowA[q], b = rowB[q];
-            sum += a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w;
+        for (int k = 0; k < TILE; k += 4) {
+            float4 a = rowA[k / 4];
+            sum += a.x * tileB[k][tx] + a.y * tileB[k + 1][tx]
+                 + a.z * tileB[k + 2][tx] + a.w * tileB[k + 3][tx];
         }
         __syncthreads();
     }

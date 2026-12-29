@@ -9,6 +9,7 @@
 """
 import json
 import os
+import random
 import re
 import select
 import subprocess
@@ -23,7 +24,7 @@ import torch
 from kernelsmith.checks import compare
 from kernelsmith.clocks import ClockLog
 from kernelsmith.report import hidden_work
-from kernelsmith.result import Result
+from kernelsmith.result import Race, Result
 from kernelsmith.static_check import check_source
 from kernelsmith.stats import median, speedup_with_ci
 from kernelsmith.timing import time_call
@@ -35,8 +36,9 @@ ROOT = Path(__file__).resolve().parent.parent
 class Config:
     device: str = "cuda"
     runs: int = 50
-    warmup: int = 3
+    warmup: int = 10
     spin_up_ms: int = 200  # untimed work before each timed run, see timing.py
+    spin_up_work: str = "light"
     seed: int = 20261229  # fixed so runs repeat, and never shown to the candidate
     static_checks: bool = True
     load_timeout_s: float = 900
@@ -69,9 +71,7 @@ def _run(worker, clock_log, source, task, config) -> Result:
     worker.request(config.load_timeout_s, cmd="load", source=str(worker.source_path))
 
     def reference(inputs):
-        on_device = [t.to(config.device) for t in inputs]
-        out, ms, _ = time_call(task.reference, on_device, config.device, config.spin_up_ms)
-        return out.cpu(), ms
+        return _reference(inputs, task, config)
 
     for shape in task.check_shapes:
         inputs = task.make_inputs(next(seeds), shape)
@@ -126,6 +126,58 @@ def _run(worker, clock_log, source, task, config) -> Result:
     )
 
 
+def _reference(inputs, task, config):
+    on_device = [t.to(config.device) for t in inputs]
+    out, ms, _ = time_call(task.reference, on_device, config.device, config.spin_up_ms, config.spin_up_work)
+    return out.cpu(), ms
+
+
+def race(sources: dict, task, config: Config = Config()) -> Race:
+    """Time several kernels against each other, for ranking them.
+
+    Timing one kernel after another is unfair, because the GPU heats up and slows
+    down along the way. Here every round times all of them, plus PyTorch, on the
+    same new inputs and in a shuffled order. Run evaluate() on each kernel first:
+    this checks outputs, but not for cheating.
+    """
+    shuffle = random.Random(config.seed)
+    seeds = iter(range(config.seed + 20_000, config.seed + 30_000))
+    times, orders, clocks = {name: [] for name in ["PyTorch", *sources]}, [], []
+    clock_log, workers = ClockLog(config.device), {}
+    with tempfile.TemporaryDirectory() as tmp:
+        try:
+            for name, source in sources.items():
+                folder = Path(tmp) / name
+                folder.mkdir()
+                workers[name] = _Worker(source, config, folder)
+                workers[name].request(config.load_timeout_s, cmd="load", source=str(workers[name].source_path))
+            for i in range(config.warmup + config.runs):
+                inputs = task.make_inputs(next(seeds), task.timed_shape)
+                order = shuffle.sample(list(times), len(times))
+                began, outputs, ms = time.monotonic(), {}, {}
+                for name in order:
+                    if name == "PyTorch":
+                        outputs[name], ms[name] = _reference(inputs, task, config)
+                    else:
+                        outputs[name], reply = workers[name].run(inputs)
+                        ms[name] = reply["device_ms"]
+                ended = time.monotonic()
+                for name in sources:
+                    problem = compare(outputs["PyTorch"], outputs[name])
+                    if problem:
+                        raise CandidateFailed(f"{name}: {problem}")
+                if i >= config.warmup:
+                    orders.append(order)
+                    clocks.append(clock_log.between(began, ended))
+                    for name in order:
+                        times[name].append(ms[name])
+        finally:
+            clock_log.close()
+            for worker in workers.values():
+                worker.close()
+    return Race(times_ms=times, orders=orders, clocks=clocks)
+
+
 class _Worker:
     """The candidate's process, seen from the parent."""
 
@@ -149,7 +201,7 @@ class _Worker:
         in_path, out_path = self.tmp / f"in{self.count}.pt", self.tmp / f"out{self.count}.pt"
         torch.save(list(inputs), in_path)
         reply = self.request(self.config.call_timeout_s, cmd="run", inputs=str(in_path), output=str(out_path),
-                             spin_up_ms=self.config.spin_up_ms)
+                             spin_up_ms=self.config.spin_up_ms, spin_up_work=self.config.spin_up_work)
         out = torch.load(out_path, weights_only=True)
         in_path.unlink()
         out_path.unlink()

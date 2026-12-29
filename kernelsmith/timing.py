@@ -7,19 +7,25 @@ import torch
 _busy_work = {}
 
 
-def spin_up(device, ms):
-    """Keep the GPU busy for a moment, so it leaves its slow idle clock speed."""
+def spin_up(device, ms, work="light"):
+    """Keep the GPU busy for a moment, so it leaves its slow idle clock speed.
+
+    "light" adds one to a 32 MB array. "heavy" multiplies large matrices, which
+    drew so much power on a T4 that the GPU slowed itself down again.
+    """
     if device == "cpu" or not ms:
         return
-    if device not in _busy_work:
-        _busy_work[device] = torch.randn(2048, 2048, device=device)
-    square, end = _busy_work[device], time.perf_counter() + ms / 1e3
+    if work not in _busy_work:
+        shape = (2048, 2048) if work == "heavy" else (2**23,)
+        _busy_work[work] = torch.randn(shape, device=device)
+    data, end = _busy_work[work], time.perf_counter() + ms / 1e3
     while time.perf_counter() < end:
-        torch.matmul(square, square)
+        for _ in range(4):
+            torch.matmul(data, data) if work == "heavy" else data.add_(1)
         torch.cuda.synchronize()
 
 
-def time_call(fn, inputs, device, spin_up_ms=0):
+def time_call(fn, inputs, device, spin_up_ms=0, spin_up_work="light"):
     """Run fn(*inputs) once. Returns (output, device_ms, stream_ms).
 
     device_ms is the honest time. The end marker is recorded only after the whole
@@ -38,7 +44,7 @@ def time_call(fn, inputs, device, spin_up_ms=0):
         ms = (time.perf_counter() - start) * 1e3
         return out, ms, ms
     start, returned, idle = (torch.cuda.Event(enable_timing=True) for _ in range(3))
-    spin_up(device, spin_up_ms)
+    spin_up(device, spin_up_ms, spin_up_work)
     torch.cuda.synchronize()
     start.record()
     out = fn(*inputs)
