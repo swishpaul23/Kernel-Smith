@@ -1,4 +1,9 @@
-"""Step 2. The same reads, but all threads in a block work through K one tile at a time."""
+"""Step 2. The same reads, but all threads in a block work through K one tile at a time.
+
+This was slower than naive on a T4 (7.4 ms against 6.8 ms). The likely reason is
+that the threads already stay close enough together for the caches to work, so
+the waiting only adds cost. It is kept as the step that shows why shared memory
+is needed."""
 import torch
 import torch.nn as nn
 from torch.utils.cpp_extension import load_inline
