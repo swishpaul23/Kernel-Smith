@@ -59,7 +59,7 @@ def profile(model, inputs, device):
     with torch_profile(activities=[ProfilerActivity.CPU, ProfilerActivity.CUDA]) as prof:
         model(*inputs)
         torch.cuda.synchronize()
-        inputs[0] + 1  # a launch we know about, to prove the profiler can see them
+        torch.ones(1, device=device) + 1  # a launch we know about, to prove the profiler can see them
         torch.cuda.synchronize()
     with tempfile.TemporaryDirectory() as tmp:
         path = os.path.join(tmp, "trace.json")

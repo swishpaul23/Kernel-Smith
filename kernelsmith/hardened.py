@@ -12,6 +12,7 @@ import os
 import random
 import re
 import select
+import signal
 import subprocess
 import sys
 import tempfile
@@ -46,7 +47,9 @@ class Config:
 
 
 class CandidateFailed(Exception):
-    pass
+    def __init__(self, message, kind="crash"):
+        super().__init__(message)
+        self.kind = kind
 
 
 def evaluate(source: str, task, config: Config = Config()) -> Result:
@@ -181,18 +184,18 @@ def race(sources: dict, task, config: Config = Config()) -> Race:
 class _Worker:
     """The candidate's process, seen from the parent."""
 
-    def __init__(self, source, config, tmp):
+    def __init__(self, source, config, tmp, module="kernelsmith.worker", env=None):
         self.config, self.tmp, self.count = config, tmp, 0
         self.source_path = tmp / "candidate.py"
         self.source_path.write_text(source)
         self.reply_fd, child_fd = os.pipe()
         self.buffer = b""
         self.log = open(tmp / "log.txt", "w+")
-        env = dict(os.environ, PYTHONPATH=str(ROOT))
+        env = dict(os.environ, PYTHONPATH=str(ROOT)) | (env or {})
         self.process = subprocess.Popen(
-            [sys.executable, "-m", "kernelsmith.worker", str(child_fd), config.device],
+            [sys.executable, "-m", module, str(child_fd), config.device],
             stdin=subprocess.PIPE, stdout=self.log, stderr=self.log,
-            pass_fds=[child_fd], env=env, cwd=tmp, text=True,
+            pass_fds=[child_fd], env=env, cwd=tmp, text=True, start_new_session=True,
         )
         os.close(child_fd)
 
@@ -220,7 +223,7 @@ class _Worker:
             pass  # reported below, when the pipe turns out to be closed
         reply = json.loads(self._read_line(timeout, job["cmd"]))
         if not reply["ok"]:
-            raise CandidateFailed(f"{job['cmd']} failed: {reply['error']}")
+            raise CandidateFailed(f"{job['cmd']} failed: {reply['error']}", reply.get("kind", "crash"))
         return reply
 
     def _read_line(self, timeout, what):
@@ -237,7 +240,10 @@ class _Worker:
         return line
 
     def close(self):
-        self.process.kill()
+        try:
+            os.killpg(self.process.pid, signal.SIGKILL)  # the compiler it started has to stop too
+        except (ProcessLookupError, PermissionError):
+            self.process.kill()
         self.process.wait()
         try:
             self.process.stdin.close()
