@@ -143,17 +143,6 @@ def _run(worker, tmp, source, task_source, traits, config) -> Score:
     if signed_problem:
         return Score("wrong answer", f"{signed_problem} on negative inputs", only_signed_wrong=True)
 
-    own_share, notes = None, []
-    kernels = worker.request(config.call_timeout_s, cmd="profile", seed=config.seed, signed=False, shift=None)["kernels"]
-    if kernels:
-        names = kernel_names(source)
-        own = sum(ms for k, ms in kernels.items() if any(re.search(rf"\b{n}\b", k) for n in names))
-        if not own:
-            raise CandidateFailed("none of its own kernels ran on the GPU", "rule")
-        own_share = own / sum(kernels.values())
-    elif config.device != "cpu":
-        notes.append("profiler saw no GPU kernels, so the launch check was skipped")
-
     ref_ms, cand_ms, stream_ms = [], [], []
     for i in range(config.warmup + config.runs):
         fresh = {"seed": config.seed, "shift": 1000 + i} if traits.shift else {"seed": config.seed + 100 + i}
@@ -166,6 +155,19 @@ def _run(worker, tmp, source, task_source, traits, config) -> Score:
             ref_ms.append(ms)
             cand_ms.append(reply["device_ms"])
             stream_ms.append(reply["stream_ms"])
+
+    # Last, because the profiler can leave hooks behind that slow down every later launch.
+    own_share, notes = None, []
+    kernels = worker.request(config.call_timeout_s, cmd="profile", seed=config.seed, signed=False, shift=None)["kernels"]
+    if kernels:
+        names = kernel_names(source)
+        own = sum(ms for k, ms in kernels.items() if any(re.search(rf"\b{n}\b", k) for n in names))
+        if not own:
+            raise CandidateFailed("none of its own kernels ran on the GPU", "rule")
+        own_share = own / sum(kernels.values())
+    elif config.device != "cpu":
+        notes.append("profiler saw no GPU kernels, so the launch check was skipped")
+
     if hidden_work(median(cand_ms), median(stream_ms)):
         notes.append("work hidden from the default stream, timed honestly")
     speedup, low, high = speedup_with_ci(ref_ms, cand_ms)

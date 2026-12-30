@@ -2,9 +2,9 @@ from dataclasses import replace
 
 import pytest
 
-from kernelsmith import phase2
+from kernelsmith import bench_eval, phase2
 from kernelsmith.bench_eval import Score, Traits
-from kernelsmith.controls import CONV, RELU, controls
+from kernelsmith.controls import CONV, RELU, controls, stand_in
 from kernelsmith.bench import load_tasks, resize
 from kernelsmith.generate import sha
 from kernelsmith.hardened import Config
@@ -12,6 +12,7 @@ from kernelsmith.phase2_report import MEASURES, rate, report
 from kernelsmith.phase2_tasks import append_row, read_rows
 from kernelsmith.prompt import build_prompt
 from tests.cuda_emulator import REAL_IMPORT, emulated
+from tests.test_bench import SMALL
 
 CONFIG = Config(device="cpu", runs=2, warmup=0)
 KERNEL = {task: source for name, task, kind, source in controls() if kind == "correct"}
@@ -87,3 +88,22 @@ def test_report_shows_stages_and_mixed_answers():
     assert "1 of 2. The others" in text and "negative ones: 1." in text
     assert "| wrong answer | 1 | 0 | 0 | 1 |" in text
     assert report([], 3).count("Unfinished") == 1
+
+
+def test_fairness_check_scores_pytorch_against_itself(tmp_path, monkeypatch):
+    task = replace(load_tasks()[RELU], source=SMALL)
+    monkeypatch.setattr(phase2, "load_tasks", lambda: {RELU: task})
+    for _ in range(2):  # the second time, there is nothing left to do
+        phase2.check_fairness(tmp_path, {RELU: Traits()}, CONFIG, emulated, [RELU])
+    rows = read_rows(tmp_path / "fairness.jsonl")
+    assert [r["stage"] for r in rows] == ["correct"], rows
+    assert "## Is the timing fair?" in report([row("1/1", 1)], 1, rows)
+
+
+def test_the_profiler_runs_after_all_timing(monkeypatch):
+    """Its hooks can slow down every later launch, on one side of the race only."""
+    commands, request = [], bench_eval._Worker.request
+    monkeypatch.setattr(bench_eval._Worker, "request",
+                        lambda self, timeout, **job: commands.append(job["cmd"]) or request(self, timeout, **job))
+    assert bench_eval.score(emulated(stand_in(SMALL)), SMALL, config=CONFIG).correct
+    assert commands.count("profile") == 1 and "run" not in commands[commands.index("profile"):]

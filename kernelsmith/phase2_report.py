@@ -39,7 +39,7 @@ def rate(rows, measure, resamples=10_000, seed=0):
     return float(means.mean()), float(low), float(high)
 
 
-def report(rows, expected) -> str:
+def report(rows, expected, fairness=()) -> str:
     lines = ["# Phase 2: the untrained model on held-out KernelBench tasks", ""]
     if len(rows) < expected:
         lines += [f"**Unfinished: {len(rows)} of {expected} answers scored so far.**", ""]
@@ -75,4 +75,12 @@ def report(rows, expected) -> str:
             share = "n/a" if r["own_share"] is None else f"{r['own_share']:.0%}"
             lines.append(f"| {r['id']} | {r['seed']} | {r['speedup']:.2f}x [{r['ci_low']:.2f}, {r['ci_high']:.2f}] "
                          f"| {share} | {'; '.join(r['notes'])} |")
+    if fairness:
+        lines += ["", "## Is the timing fair?", "", "PyTorch's own model, scored as if it were an answer, on the tasks "
+                  "where the first Colab run came out below 0.9x. Each should be close to 1x.", "",
+                  "| Task | Speedup [95% CI] |", "| --- | --- |"]
+        for r in fairness:
+            result = (f"{r['speedup']:.2f}x [{r['ci_low']:.2f}, {r['ci_high']:.2f}]" if r["stage"] == "correct"
+                      else f"{r['stage']}: {r['reason']}".replace("|", "/"))
+            lines.append(f"| {r['id']} {r['name']} | {result} |")
     return "\n".join(lines) + "\n"

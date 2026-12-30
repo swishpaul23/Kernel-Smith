@@ -15,6 +15,7 @@ from kernelsmith.bench import load_tasks
 from kernelsmith.bench_check import check_answer
 from kernelsmith.bench_eval import Score, Traits, precompile, score
 from kernelsmith.clocks import lock_clock, unlock_clock
+from kernelsmith.controls import stand_in
 from kernelsmith.generate import sha
 from kernelsmith.hardened import Config
 from kernelsmith.phase1 import environment
@@ -22,6 +23,9 @@ from kernelsmith.phase2_report import report
 from kernelsmith.phase2_tasks import append_row, read_rows, require_build_tools
 from kernelsmith.prompt import build_prompt, extract_code
 
+# The first Colab run gave PyTorch's own model only 0.73x to 0.86x on these. The likely cause
+# is the profiler, which ran before the timing back then. A fair harness says about 1x.
+FAIRNESS_TASKS = ["1/12", "3/9", "3/24", "3/32", "3/34", "3/35", "3/36", "3/37", "3/39", "3/40", "3/41", "3/42"]
 AT_ONCE = 2  # Colab's free machine has two processor cores
 
 
@@ -56,7 +60,20 @@ def run(out_dir, traits, config=None, limit=None, prepare=lambda source: source,
             shutil.rmtree(folder, ignore_errors=True)
             detail = f"{result.speedup:.2f}x" if result.correct else f"{result.stage}: {result.reason}"[:200]
             print(f"[{k}/{len(left)}] {a['id']} seed {a['seed']}: {detail}", flush=True)
-    (out_dir / "report.md").write_text(report(read_rows(path), len(answers)))
+    (out_dir / "report.md").write_text(report(read_rows(path), len(answers), read_rows(out_dir / "fairness.jsonl")))
+
+
+def check_fairness(out_dir, traits, config=None, prepare=lambda source: source, task_ids=FAIRNESS_TASKS):
+    """Score PyTorch's own model as if it were an answer. No model-written code is involved."""
+    out_dir, config = Path(out_dir), config or Config(runs=20)
+    tasks, path = load_tasks(), out_dir / "fairness.jsonl"
+    done = {r["id"] for r in read_rows(path)}
+    for i in task_ids:
+        if i not in done:
+            result = score(prepare(stand_in(tasks[i].source)), tasks[i].source, traits[i], config,
+                           out_dir.parent / "build" / "stand_in")
+            append_row(path, {"id": i, "name": tasks[i].name, **asdict(result)})
+            print(f"fairness: {i} {tasks[i].name}: {result.speedup or result.reason}", flush=True)
 
 
 def load_traits(path) -> dict:
@@ -75,7 +92,9 @@ if __name__ == "__main__":
     require_build_tools()
     lock = lock_clock(args.lock_clock) if args.lock_clock else "not tried"
     try:
-        run(args.out, load_traits(args.task_rows), limit=args.limit, clock_lock=lock)
+        traits = load_traits(args.task_rows)
+        check_fairness(args.out, traits)
+        run(args.out, traits, limit=args.limit, clock_lock=lock)
     finally:
         if args.lock_clock:
             unlock_clock()
